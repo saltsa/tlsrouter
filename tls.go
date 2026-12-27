@@ -167,6 +167,10 @@ func (c *Conn) readHandshake() (any, error) {
 		return nil, fmt.Errorf("tls: handshake message of length %d bytes exceeds maximum of %d bytes", n, maxHandshakeSize)
 	}
 
+	if n+4 > len(data) {
+		return nil, errors.New("incomplete or fragmented handshake")
+	}
+
 	ret, ok := c.unmarshalHandshakeMessage(data[:n+4])
 
 	return ret, ok

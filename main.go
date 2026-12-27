@@ -39,7 +39,11 @@ func run() error {
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
-			return err
+			if errors.Is(err, net.ErrClosed) {
+				return err
+			}
+			log.Printf("accept: %s", err)
+			continue
 		}
 		go func() {
 			err := handleConn(conn)
@@ -55,10 +59,12 @@ func handleConn(conn net.Conn) error {
 	defer conn.Close()
 	cc := NewConn(conn)
 
+	conn.SetReadDeadline(time.Now().Add(10 * time.Second))
 	hs, err := cc.readHandshake()
 	if err != nil {
 		return err
 	}
+	conn.SetReadDeadline(time.Time{}) // clear it before proxying
 
 	msg, ok := hs.(*clientHelloMsg)
 	if !ok {
@@ -77,7 +83,7 @@ func handleConn(conn net.Conn) error {
 		}
 	} else {
 		log.Printf("unknown host: %q", msg.serverName)
-		log.Printf("data from clientHello: vers=%04x servername=%q protocols=%v", msg.vers, msg.serverName, msg.alpnProtocols)
+		log.Printf("data from clientHello: vers=%04x servername=%q protocols=%q", msg.vers, msg.serverName, msg.alpnProtocols)
 	}
 	return nil
 }
@@ -99,24 +105,24 @@ func proxyTo(addr string, source *Conn) error {
 
 	go func(errc chan<- error) {
 		_, err := io.Copy(destination, source.conn)
-		if err != nil {
-			errc <- err
+		if cw, ok := destination.(interface{ CloseWrite() error }); ok {
+			cw.CloseWrite() // tell the other side we're done
 		}
+		errc <- err
 	}(errc)
 
 	go func(errc chan<- error) {
 		_, err := io.Copy(source.conn, destination)
-		if err != nil {
-			errc <- err
+		if cw, ok := source.conn.(interface{ CloseWrite() error }); ok {
+			cw.CloseWrite() // tell the other side we're done
 		}
+		errc <- err
 	}(errc)
 
-	err = <-errc
-	if err == nil {
-		err = <-errc
+	if err := <-errc; err != nil {
+		return err
 	}
-
-	return err
+	return <-errc
 }
 
 // Parses environment variables HOST_nnn. Those variables should be in format:
