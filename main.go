@@ -1,0 +1,139 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"os"
+	"strings"
+
+	_ "github.com/joho/godotenv/autoload"
+)
+
+// allow non-root to bind lower ports
+// setcap 'cap_net_bind_service=+ep' tlsrouter
+
+var hostMap map[string]string
+
+func run() error {
+	port := "8443"
+	if t := os.Getenv("PORT"); t != "" {
+		port = t
+	}
+
+	hostMap = buildHostmap()
+
+	log.Printf("listening on %s", port)
+	ln, err := net.Listen("tcp", ":"+port)
+	if err != nil {
+		return err
+	}
+	defer ln.Close()
+
+	log.Printf("ready to accept connections")
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			return err
+		}
+		go func() {
+			err := handleConn(conn)
+			if err != nil {
+				log.Printf("conn handle returned: %s", err)
+			}
+		}()
+	}
+}
+
+// Connection handler, which looks up the host from map
+func handleConn(conn net.Conn) error {
+	defer conn.Close()
+	cc := NewConn(conn)
+
+	hs, err := cc.readHandshake()
+	if err != nil {
+		return err
+	}
+
+	msg, ok := hs.(*clientHelloMsg)
+	if !ok {
+		return errors.New("did not receive client hello")
+	}
+
+	target, ok := hostMap[msg.serverName]
+	if ok {
+		if err := proxyTo(target, cc); err != nil {
+			cc.Log("proxy conn error: %s", err)
+		}
+	} else {
+		log.Printf("unknown host: %s", msg.serverName)
+		log.Printf("data from clientHello: vers=%04x servername=%s protocols=%v", msg.vers, msg.serverName, msg.alpnProtocols)
+	}
+	return nil
+}
+
+// Dials to addr, writes initial read TLS handshake to the connection and after that
+// exchanges data between connection and the dialed address. Returns first error when copying data.
+func proxyTo(addr string, source *Conn) error {
+	destination, err := net.Dial("tcp", addr)
+	if err != nil {
+		return fmt.Errorf("target not responding: %w", err)
+	}
+
+	if _, err := destination.Write(source.inputBuf); err != nil {
+		return err
+	}
+
+	errc := make(chan error, 1)
+
+	go func(errc chan<- error) {
+		_, err := io.Copy(destination, source.conn)
+		if err != nil {
+			errc <- err
+		}
+	}(errc)
+
+	go func(errc chan<- error) {
+		_, err := io.Copy(source.conn, destination)
+		if err != nil {
+			errc <- err
+		}
+	}(errc)
+
+	err = <-errc
+	if err == nil {
+		err = <-errc
+	}
+
+	return err
+}
+
+// Parses environment variables HOST_nnn. Those variables should be in format:
+// server_name=host:port where "host:port" is the destination where tcp connection is forwarded.
+func buildHostmap() map[string]string {
+	ret := make(map[string]string)
+
+	for i := range 100 {
+		env := fmt.Sprintf("HOST_%d", i)
+		data := os.Getenv(env)
+		if data == "" {
+			break
+		}
+		parts := strings.Split(data, "=")
+		if len(parts) != 2 {
+			log.Fatalf("could not parse end %s", env)
+		}
+		ret[parts[0]] = parts[1]
+		log.Printf("mapping %s -> %s", parts[0], parts[1])
+		i++
+	}
+	return ret
+}
+
+func main() {
+	if err := run(); err != nil {
+		log.Fatalln("tls router error:", err)
+	}
+}
