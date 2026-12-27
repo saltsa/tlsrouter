@@ -126,15 +126,15 @@ func (c *Conn) readRecord() error {
 		return fmt.Errorf("unexpected tls version %d", vers)
 	}
 
-	toRead := int(hdr[3])<<8 | int(hdr[4])
+	recordSize := int(hdr[3])<<8 | int(hdr[4])
 
-	if recordHeaderLen+toRead > maxBufferSize {
-		return fmt.Errorf("too big handshake %d", recordHeaderLen+toRead)
+	if recordHeaderLen+recordSize > maxBufferSize {
+		return fmt.Errorf("too big handshake %d", recordHeaderLen+recordSize)
 	}
 
-	if n < recordHeaderLen+toRead {
-		log.Printf("tls handshake read initially %d bytes, need total %d", n, recordHeaderLen+toRead)
-		additionalBytes, err := io.ReadAtLeast(c.conn, c.inputBuf[n:], recordHeaderLen+toRead-n)
+	if n < recordHeaderLen+recordSize {
+		log.Printf("tls handshake read initially %d bytes, need total %d", n, recordHeaderLen+recordSize)
+		additionalBytes, err := io.ReadAtLeast(c.conn, c.inputBuf[n:], recordHeaderLen+recordSize-n)
 		if err != nil {
 			return err
 		}
@@ -157,7 +157,9 @@ func (c *Conn) readHandshake() (any, error) {
 
 	// skip header: type 1 byte, 2 byte version and 2 byte size
 	data := c.inputBuf[recordHeaderLen:]
-
+	if len(data) < 4 {
+		return nil, errors.New("handshake record too short")
+	}
 	maxHandshakeSize := maxBufferSize - recordHeaderLen
 
 	n := int(data[1])<<16 | int(data[2])<<8 | int(data[3])

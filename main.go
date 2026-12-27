@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"strings"
+	"time"
 
 	_ "github.com/joho/godotenv/autoload"
 )
@@ -16,6 +17,8 @@ import (
 // setcap 'cap_net_bind_service=+ep' tlsrouter
 
 var hostMap map[string]string
+
+var dialTimeout = 5 * time.Second
 
 func run() error {
 	port := "8443"
@@ -62,14 +65,19 @@ func handleConn(conn net.Conn) error {
 		return errors.New("did not receive client hello")
 	}
 
-	target, ok := hostMap[msg.serverName]
+	if msg.vers != VersionTLS13 && msg.vers != VersionTLS12 {
+		return fmt.Errorf("only TLS 1.2 and 1.3 are supported, get %04x", msg.vers)
+	}
+
+	serverName := strings.ToLower(msg.serverName)
+	target, ok := hostMap[serverName]
 	if ok {
 		if err := proxyTo(target, cc); err != nil {
 			cc.Log("proxy conn error: %s", err)
 		}
 	} else {
-		log.Printf("unknown host: %s", msg.serverName)
-		log.Printf("data from clientHello: vers=%04x servername=%s protocols=%v", msg.vers, msg.serverName, msg.alpnProtocols)
+		log.Printf("unknown host: %q", msg.serverName)
+		log.Printf("data from clientHello: vers=%04x servername=%q protocols=%v", msg.vers, msg.serverName, msg.alpnProtocols)
 	}
 	return nil
 }
@@ -77,10 +85,11 @@ func handleConn(conn net.Conn) error {
 // Dials to addr, writes initial read TLS handshake to the connection and after that
 // exchanges data between connection and the dialed address. Returns first error when copying data.
 func proxyTo(addr string, source *Conn) error {
-	destination, err := net.Dial("tcp", addr)
+	destination, err := net.DialTimeout("tcp", addr, dialTimeout)
 	if err != nil {
 		return fmt.Errorf("target not responding: %w", err)
 	}
+	defer destination.Close()
 
 	if _, err := destination.Write(source.inputBuf); err != nil {
 		return err
