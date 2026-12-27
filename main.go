@@ -43,6 +43,8 @@ func run() error {
 				return err
 			}
 			log.Printf("accept: %s", err)
+			// this happens when fds are ran out, so wait and hope they're freed
+			time.Sleep(500 * time.Millisecond)
 			continue
 		}
 		go func() {
@@ -140,7 +142,7 @@ func buildHostmap() map[string]string {
 		if len(parts) != 2 {
 			log.Fatalf("could not parse end %s", env)
 		}
-		ret[parts[0]] = parts[1]
+		ret[strings.ToLower(parts[0])] = parts[1]
 		log.Printf("mapping %s -> %s", parts[0], parts[1])
 		i++
 	}
